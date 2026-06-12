@@ -76,42 +76,62 @@ async def generate_ai_report(vulnerabilities_list: list) -> dict:
     }}
     """
 
+    # INISIALISASI CLIENT DI SINI (Sebelum masuk ke dalam blok percobaan/retry)
     try:
-        # Menggunakan SDK terbaru
         client = genai.Client(api_key=api_key)
-        
-        # Dibungkus dalam asyncio.to_thread agar tidak memblokir server FastAPI
-        def fetch_from_gemini():
-            return client.models.generate_content(
-                model='gemini-2.5-flash',
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.2,
-                )
-            )
-
-        response = await asyncio.to_thread(fetch_from_gemini)
-        raw_output = response.text.strip()
-        
-        # Pembersihan formatting markdown
-        if raw_output.startswith("```json"):
-            raw_output = raw_output.replace("```json", "", 1)
-            if raw_output.endswith("```"):
-                raw_output = raw_output[::-1].replace("```", "", 1)[::-1]
-        elif raw_output.startswith("```"):
-            raw_output = raw_output.replace("```", "", 1)
-            if raw_output.endswith("```"):
-                raw_output = raw_output[::-1].replace("```", "", 1)[::-1]
-                
-        return json.loads(raw_output.strip())
-
     except Exception as e:
-        print(f"GenAI SDK Error: {e}")
         return {
-            "executive_summary": "Layanan AI konsultan keamanan saat ini tidak dapat diakses.",
-            "technical_summary": f"Terjadi kesalahan teknis pada SDK: {str(e)}"
+            "executive_summary": "Gagal menginisialisasi klien AI.",
+            "technical_summary": f"Kesalahan internal SDK saat memuat API Key: {str(e)}"
         }
+
+    max_retries = 3
+    base_delay = 2 # detik
+
+    for attempt in range(max_retries):
+        try:
+            # Dibungkus dalam asyncio.to_thread agar tidak memblokir server FastAPI
+            def fetch_from_gemini():
+                return client.models.generate_content(
+                    model='gemini-2.5-flash',
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.2,
+                    )
+                )
+
+            response = await asyncio.to_thread(fetch_from_gemini)
+            raw_output = response.text.strip()
+            
+            # Pembersihan formatting markdown
+            if raw_output.startswith("```json"):
+                raw_output = raw_output.replace("```json", "", 1)
+                if raw_output.endswith("```"):
+                    raw_output = raw_output[::-1].replace("```", "", 1)[::-1]
+            elif raw_output.startswith("```"):
+                raw_output = raw_output.replace("```", "", 1)
+                if raw_output.endswith("```"):
+                    raw_output = raw_output[::-1].replace("```", "", 1)[::-1]
+                    
+            return json.loads(raw_output.strip())
+
+        except Exception as e:
+            error_msg = str(e)
+            # Jika error adalah 503 (Unavailable) atau 429 (Too Many Requests)
+            if "503" in error_msg or "429" in error_msg:
+                if attempt < max_retries - 1:
+                    sleep_time = base_delay * (2 ** attempt) # Eksponensial: 2, 4, 8 detik
+                    print(f"Server AI sibuk. Mencoba lagi dalam {sleep_time} detik... (Percobaan {attempt + 1}/{max_retries})")
+                    await asyncio.sleep(sleep_time)
+                    continue # Ulangi loop
+            
+            # Jika bukan 503/429, atau jatah retry sudah habis
+            print(f"GenAI SDK Error: {e}")
+            return {
+                "executive_summary": "Layanan AI konsultan keamanan saat ini sedang sibuk dan tidak dapat diakses setelah beberapa kali percobaan.",
+                "technical_summary": f"Fallback aktif. Kesalahan teknis pada SDK: {error_msg}"
+            }
 
 # ==========================================
 # MODUL PEMINDAI PASIF
